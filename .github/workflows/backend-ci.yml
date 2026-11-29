@@ -35,6 +35,20 @@ jobs:
         working-directory: backend
         run: ./gradlew test --info
 
+      - name: Run Integration Tests (Testcontainers)
+        working-directory: backend
+        run: ./gradlew integrationTest
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: |
+            backend/build/reports/tests/
+            backend/build/test-results/
+          if-no-files-found: warn
+
       - name: Build Application JAR
         working-directory: backend
         run: ./gradlew build -x test
