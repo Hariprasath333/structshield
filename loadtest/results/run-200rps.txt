@@ -1,0 +1,51 @@
+time="2026-11-29T11:37:29+05:30" level=info msg="STRUCTSHIELD_RESULT {\"rate\":200,\"accepted\":11950,\"consumed\":11950,\"flags\":2367,\"drained\":true,\"drainSeconds\":228.505,\"pipelineP50ms\":108486.32700682618,\"pipelineP95ms\":120000,\"pipelineP99ms\":120000,\"processingP95ms\":84.50885603768279}" source=console
+
+
+  █ THRESHOLDS 
+
+    http_req_duration{name:ingest}
+    ✓ 'p(95)<500' p(95)=6.36ms
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 11950   41.390831/s
+    checks_succeeded...: 100.00% 11950 out of 11950
+    checks_failed......: 0.00%   0 out of 11950
+
+    ✓ ingest accepted (202)
+
+    CUSTOM
+    backlog_drained................: 1             min=1             max=1            
+    detection_processing_p95_ms....: 84.508856     min=84.508856     max=84.508856    
+    drain_seconds_after_load.......: 228.505       min=228.505       max=228.505      
+    events_accepted................: 11950         min=11950         max=11950        
+    events_consumed................: 11950         min=11950         max=11950        
+    flags_raised...................: 2367          min=2367          max=2367         
+    pipeline_latency_p50_ms........: 108486.327007 min=108486.327007 max=108486.327007
+    pipeline_latency_p95_ms........: 120000        min=120000        max=120000       
+    pipeline_latency_p99_ms........: 120000        min=120000        max=120000       
+
+    HTTP
+    http_req_duration..............: avg=9.73ms min=545.6µs med=2.82ms p(90)=5.14ms p(95)=7.51ms p(99)=230.59ms max=737.61ms
+      { expected_response:true }...: avg=9.73ms min=545.6µs med=2.82ms p(90)=5.14ms p(95)=7.51ms p(99)=230.59ms max=737.61ms
+      { name:ingest }..............: avg=6.72ms min=545.6µs med=2.79ms p(90)=4.9ms  p(95)=6.36ms p(99)=29.78ms  max=737.61ms
+    http_req_failed................: 0.00%         0 out of 12132
+    http_reqs......................: 12132         42.021219/s
+
+    EXECUTION
+    dropped_iterations.............: 51            0.176647/s
+    iteration_duration.............: avg=7.07ms min=547.4µs med=3ms    p(90)=5.54ms p(95)=7.19ms p(99)=31.53ms  max=740.32ms
+    iterations.....................: 11950         41.390831/s
+    vus............................: 0             min=0             max=6            
+    vus_max........................: 92            min=92            max=92           
+
+    NETWORK
+    data_received..................: 43 MB         151 kB/s
+    data_sent......................: 3.7 MB        13 kB/s
+
+
+
