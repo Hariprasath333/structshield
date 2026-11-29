@@ -30,21 +30,28 @@
   - Redis sorted set window addition, retrieval, range queries, and TTL verification.
 
 ### 2.2 Integration Tests (Testcontainers)
-- Spawns real ephemeral Docker containers for:
-  - `PostgreSQL 16`
-  - `Redis 7`
-  - `Apache Kafka`
-- Validates the end-to-end event lifecycle:
-  `POST /api/transactions` $\to$ Kafka topic `transactions` $\to$ `TransactionConsumer` $\to$ `RollingWindowStore` $\to$ `StructuringDetector` $\to$ PostgreSQL `cluster` table $\to$ Kafka `flags` topic.
+- Source set `backend/src/integrationTest`, run with `./gradlew integrationTest` (also in CI after the unit tests).
+- Spawns real ephemeral Docker containers, shared by all integration test classes in the JVM:
+  - `postgres:16-alpine`
+  - `redis:7.2-alpine`
+  - `apache/kafka:3.7.0`
+- `-Dit.mode=local` skips Testcontainers and uses the `docker compose` services on localhost.
+- `StructuringPipelineIT` validates the event lifecycle through the real HTTP API:
+  `POST /api/transactions` $\to$ Kafka topic `transactions` $\to$ `TransactionConsumer` $\to$ `RollingWindowStore` $\to$ `StructuringDetector` $\to$ PostgreSQL `cluster` table $\to$ `GET /api/flags`.
+  - A ₹5,000 burst (₹1,900 + ₹1,900 + ₹600 + ₹600, 10 s apart, one device) becomes one OPEN cluster with four linked transactions and a risk score of exactly 90.00.
+  - Payments six minutes apart, and payments above ₹2,000, produce no cluster.
+  - `GET /api/flags` without a JWT is rejected.
+  - The pipeline metrics are recorded and exposed at `/actuator/prometheus`.
+- Publishing to the Kafka `flags` topic is not asserted yet.
 
 ### 2.3 Frontend Tests (Vitest + React Testing Library)
-- Tests `RiskBadge` rendering with appropriate styling per score tier.
-- Tests `RiskSignalList` mathematical points and explanation visualization.
-- Tests `FlagTable` sorting, filtering, and pagination.
-- Tests `ReviewModal` state updates on confirm.
+- `RiskBadge`: rendering with appropriate styling per score tier.
+- `RiskSignalList`: signal points and explanation visualization.
+- `ClusterTimeline`: transaction timeline rendering.
+- `ReviewModal`: state updates on confirm.
 
-### 2.4 End-to-End Verification (Playwright)
-- Executes synthetic structuring scenario:
+### 2.4 End-to-End Verification (Playwright, planned)
+Not implemented yet: there is no Playwright dependency or test in `frontend/`. The intended scenario:
   1. Ingests 3 rapid sub-₹2,000 transactions.
   2. Waits for detection and cluster persistence.
   3. Authenticates analyst in React UI.

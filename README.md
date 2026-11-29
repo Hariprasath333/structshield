@@ -31,7 +31,7 @@ StructShield ingests transactions at scale, maintains in-memory rolling time win
 ---
 
 ## 3. Core Features
-- **Decoupled Ingestion Path**: Sub-15ms HTTP ingestion yielding to an Apache Kafka messaging backbone.
+- **Decoupled Ingestion Path**: HTTP ingestion that hands events to an Apache Kafka messaging backbone (under 14 ms p95 in local load tests, section 12.1).
 - **Sliding In-Memory Windows**: Redis 7 Sorted Sets maintain millisecond-precision 5-minute rolling transaction windows.
 - **Explainable Multi-Signal Risk Scoring**: Transparent scoring engine evaluating cluster size, velocity spacing, near-ceiling proximity, round invoice targets, and device hardware consistency.
 - **Deterministic Deduplication**: Fingerprint-based deduplication preventing redundant alert storms.
@@ -163,10 +163,12 @@ npm run dev
 ---
 
 ## 11. Testing Strategy
-- Unit tests: `./gradlew test`
-- Integration tests: `./gradlew integrationTest` (requires Docker for Testcontainers)
-- Frontend unit tests: `npm test`
-- End-to-end tests: `npx playwright test`
+- Unit tests: `./gradlew test` (27 tests: detector, risk calculator, rolling window store, persistence, JWT, controllers)
+- Integration tests: `./gradlew integrationTest` (5 tests in `src/integrationTest`). They boot the full application against real PostgreSQL 16, Redis 7.2 and Kafka 3.7 started with Testcontainers, so Docker must be running. `./gradlew integrationTest -Dit.mode=local` runs them against the `docker compose` services instead.
+  - `StructuringPipelineIT` drives the real pipeline over HTTP: a ₹5,000 burst split into four payments is flagged end to end as one cluster with a risk score of exactly 90.00, spaced or above-threshold payments are not clustered, the flags API requires a JWT, and the pipeline metrics appear at `/actuator/prometheus`.
+- Frontend unit tests: `npm test` (Vitest)
+- End-to-end browser tests are not implemented yet (see [docs/testing-strategy.md](docs/testing-strategy.md)).
+- Load test: see section 12.1 and [loadtest/README.md](loadtest/README.md).
 
 ---
 
@@ -183,6 +185,8 @@ node scripts/evaluate-detector.mjs
 
 ### Empirical Benchmark Results (10,000 Transactions Dataset)
 
+These numbers come from the offline harness, which evaluates the scoring rules in memory inside a single script. They do not include HTTP, Kafka, Redis or PostgreSQL. For end-to-end numbers from the running backend, see section 12.1.
+
 | Metric | Measured Value | Operational Rationale |
 | :--- | :--- | :--- |
 | **Dataset Size** | 10,000 transactions | 9,000 normal retail transactions + 1,000 structured transactions |
@@ -196,6 +200,31 @@ node scripts/evaluate-detector.mjs
 | **p99 Latency** | **4.60 – 8.00 µs** | Peak window clustering latency |
 | **Throughput** | **> 625,000 tx/sec** | Single-threaded in-memory sliding window throughput |
 
+### 12.1 Load Test Results (running backend)
+
+Measured on 2026-11-29 with [`loadtest/k6/ingest-load.js`](loadtest/README.md). Each run sends transactions for 60 s at a constant rate, then waits for the Kafka backlog to drain. Pipeline latency runs from the event being published to Kafka until the detector finished with it, including any time spent waiting in the backlog.
+
+**Machine:** Intel Core i5-12450H (8 cores, 12 threads), 15.7 GB RAM, Windows 11. Backend started with `./gradlew bootRun` on the host (JDK 21.0.2). PostgreSQL 16, Redis 7.2 and Kafka 3.7.0 from `docker compose` in Docker Desktop 29.8.0 (12 CPUs, 7.6 GiB allotted). k6 v2.4.0 on the same machine.
+
+| Run | Rate (events/s) | Accepted / consumed | Flag events | Backlog drained after load | HTTP p95 (ms) | Pipeline p50 (ms) | Pipeline p95 (ms) | Pipeline p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh backend | 200 | 11,950 / 11,950 | 2,367 | 228.5 s | 6.36 | 108,486 | > 120,000 | > 120,000 |
+| Fresh backend | 40 | 2,401 / 2,401 | 477 | 5.5 s | 11.64 | 4,258 | 6,709 | 7,127 |
+| Fresh backend | 20 | 1,201 / 1,201 | 240 | 1.5 s | 13.95 | 70 | 1,064 | 1,403 |
+| Warm (2nd run, same backend) | 20 | 1,201 / 1,201 | 240 | 1.5 s | 7.68 | 29 | 225 | 355 |
+| Warm (3rd run, same backend) | 40 | 2,400 / 2,400 | 479 | 1.5 s | 7.20 | 392 | 918 | 1,214 |
+
+What this shows:
+
+- **HTTP ingestion is not the bottleneck.** p95 stayed under 14 ms in every run (max 13.95 ms), with 0 failed requests.
+- **The detector is the bottleneck.** `TransactionConsumer` runs on a single listener thread. Each event makes four sequential Redis calls, which averaged about 2.5 ms each between the host and Docker Desktop. Flagged events also do PostgreSQL work. Detection processing p95 was 84 to 111 ms per event. At 200 events/s the consumer averaged about 41 events/s (11,950 events in about 288 s), so the backlog grew for the whole run. Runs at 400 and 800 events/s were not attempted for that reason.
+- **Warm, it keeps up at 20 events/s** with a pipeline p95 of 225 ms. At 40 events/s it still drains, but queueing pushes p95 to 918 ms, so that is close to its current capacity.
+- Fresh-backend runs include JVM warm-up, which is why the fresh 20 events/s run has a much higher p95 than the warm one.
+- **Detection was correct under load.** Across all runs, 1,907 structured bursts produced 1,907 clusters: 1,899 complete four-payment clusters scoring exactly 90.00, plus 8 bursts cut off at the end of a run. The ordinary payments produced no clusters. Flag events are about two per burst, because a cluster is published when it is created (third payment) and again when it is updated (fourth payment).
+- Percentiles come from Prometheus histogram buckets, so they are accurate to the bucket width. "> 120,000" means above the histogram's largest finite bucket (120 s).
+
+Raw k6 output and summary exports are in [`loadtest/results/`](loadtest/results/).
+
 ---
 
 ## 13. Security Implementation
@@ -204,19 +233,23 @@ node scripts/evaluate-detector.mjs
 - **Production Secret Requirement**: Outside development, `JWT_SECRET` **must** be set via an environment variable with a minimum 256-bit (32 bytes) cryptographically random key (e.g. `openssl rand -hex 32`).
 - **Role-Based Access Control**: Strict `@PreAuthorize("hasAnyRole('COMPLIANCE_ANALYST', 'ADMIN')")` guarding flag investigation endpoints.
 - **BCrypt Password Hashing**: Adaptive cost factor of 12 rounds for analyst credentials.
-- **Token-Bucket Rate Limiting**: Ingestion endpoints rate-limited to throttle abuse.
+- **Rate Limiting (not implemented yet)**: `POST /api/transactions` is public and not rate-limited. Add a gateway or token-bucket limit before exposing it.
 
 ---
 
 ## 14. Cloud Readiness (AWS)
 - Production targets: AWS ECS Fargate, AWS RDS PostgreSQL 16, Amazon ElastiCache Redis, and Amazon MSK.
-- See [docs/deployment.md](file:///c:/Users/harip/Desktop/structshield/docs/deployment.md).
+- See [docs/deployment.md](docs/deployment.md).
 
 ---
 
 ## 15. Monitoring & Observability
-- Spring Boot Actuator exposes health, Prometheus metrics, and Kafka consumer lag at `/actuator/prometheus`.
-- Correlation IDs (`X-Correlation-ID`) tracked across Kafka events, consumer logs, and database records.
+- Spring Boot Actuator exposes health and Prometheus metrics at `/actuator/prometheus`, including Kafka consumer lag (`kafka_consumer_fetch_manager_records_lag*`).
+- Pipeline metrics from `TransactionConsumer`:
+  - `structshield_pipeline_latency_seconds` (histogram): Kafka publish until detection finished
+  - `structshield_detection_processing_seconds` (histogram): time per event in the detector
+  - `structshield_transactions_processed_total` and `structshield_flags_raised_total` (counters)
+- Correlation IDs across Kafka events, logs and database records are not implemented yet.
 
 ---
 
@@ -236,5 +269,6 @@ node scripts/evaluate-detector.mjs
 
 ## 18. Resume Bullet Suggestions
 - *Engineered an event-driven UPI payment structuring detection platform in Java 21 / Spring Boot 3 processing transactions via Kafka and Redis Sorted Sets.*
-- *Architected an explainable multi-signal risk scoring engine that identified artificial split payments within 5-minute rolling windows, achieving $< 25$ms p95 detection latency.*
+- *Architected an explainable multi-signal risk scoring engine that identifies artificial split payments within 5-minute rolling windows. In k6 load tests it detected 1,907 of 1,907 injected bursts with no false clusters on ordinary traffic, with HTTP ingestion under 14 ms p95 and a 225 ms p95 end-to-end pipeline latency at 20 events/s.*
+- *Built Testcontainers integration tests (PostgreSQL 16, Redis 7.2, Kafka 3.7) and Micrometer/Prometheus pipeline metrics, run in GitHub Actions alongside 27 unit tests.*
 - *Designed a CQRS-lite data model in PostgreSQL 16 with composite B-tree indexing and built a React compliance dashboard for reviewing high-risk clusters.*
