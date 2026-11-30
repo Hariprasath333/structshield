@@ -47,14 +47,9 @@ public class StructuringDetector {
         Instant eventTime = event.occurredAt() != null ? event.occurredAt() : Instant.now();
         Instant windowStart = eventTime.minus(Duration.ofMinutes(properties.getDetection().getWindowMinutes()));
 
-        // 2. Add to Redis sliding window
-        windowStore.add(merchantKey, payerKey, event);
-
-        // 3. Remove transactions that occurred before the rolling window start
-        windowStore.removeExpired(merchantKey, payerKey, windowStart);
-
-        // 4. Retrieve rolling window transactions
-        List<TransactionEvent> windowTransactions = windowStore.getWindow(merchantKey, payerKey, windowStart, eventTime);
+        // 2-4. Add to the Redis sliding window, expire entries before the window start and read the
+        // window, in one atomic round trip (Lua script).
+        List<TransactionEvent> windowTransactions = windowStore.addAndGetWindow(merchantKey, payerKey, event, windowStart);
 
         // 5. Check minimum cluster size (e.g. >= 3)
         int minSize = properties.getDetection().getMinClusterSize();

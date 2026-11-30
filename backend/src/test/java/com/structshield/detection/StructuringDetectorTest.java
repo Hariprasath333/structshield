@@ -55,13 +55,14 @@ class StructuringDetectorTest {
         TransactionEvent tx1 = createTx(new BigDecimal("1900.00"), Instant.now());
         TransactionEvent tx2 = createTx(new BigDecimal("1850.00"), Instant.now().plusSeconds(15));
 
-        when(windowStore.getWindow(eq(tx2.merchantUpiId()), eq(tx2.payerUpiHandle()), any(), any()))
+        when(windowStore.addAndGetWindow(eq(tx2.merchantUpiId()), eq(tx2.payerUpiHandle()), eq(tx2), any()))
                 .thenReturn(List.of(tx1, tx2));
 
         Optional<ClusterCandidate> result = detector.processTransaction(tx2);
 
         assertTrue(result.isEmpty());
-        verify(windowStore).add(eq(tx2.merchantUpiId()), eq(tx2.payerUpiHandle()), eq(tx2));
+        verify(windowStore).addAndGetWindow(eq(tx2.merchantUpiId()), eq(tx2.payerUpiHandle()), eq(tx2),
+                eq(tx2.occurredAt().minus(java.time.Duration.ofMinutes(5))));
     }
 
     @Test
@@ -72,7 +73,7 @@ class StructuringDetectorTest {
         TransactionEvent tx2 = createTx(new BigDecimal("1920.00"), now.plusSeconds(20));
         TransactionEvent tx3 = createTx(new BigDecimal("1630.00"), now.plusSeconds(40));
 
-        when(windowStore.getWindow(eq(tx3.merchantUpiId()), eq(tx3.payerUpiHandle()), any(), any()))
+        when(windowStore.addAndGetWindow(eq(tx3.merchantUpiId()), eq(tx3.payerUpiHandle()), eq(tx3), any()))
                 .thenReturn(List.of(tx1, tx2, tx3));
 
         Optional<ClusterCandidate> result = detector.processTransaction(tx3);
