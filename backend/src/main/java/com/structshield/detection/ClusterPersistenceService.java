@@ -63,22 +63,30 @@ public class ClusterPersistenceService {
                 });
 
         // 3. Persist individual transactions if not already in DB
+        // One query for all transactions already stored (instead of one findById per event); new ones
+        // are inserted directly (Transaction is Persistable, so save() does not SELECT first).
+        List<UUID> ids = candidate.transactions().stream().map(TransactionEvent::transactionId).toList();
+        Map<UUID, Transaction> stored = new HashMap<>();
+        for (Transaction t : transactionRepository.findAllById(ids)) {
+            stored.put(t.getId(), t);
+        }
         Set<Transaction> persistedTransactions = new HashSet<>();
         for (TransactionEvent event : candidate.transactions()) {
-            Transaction tx = transactionRepository.findById(event.transactionId())
-                    .orElseGet(() -> {
-                        Transaction t = new Transaction();
-                        t.setId(event.transactionId());
-                        t.setMerchant(merchant);
-                        t.setPayer(payer);
-                        t.setAmount(event.amount());
-                        t.setInvoiceRef(event.invoiceRef());
-                        t.setDeviceHash(event.deviceHash());
-                        t.setStatus(event.status() != null ? event.status() : TransactionStatus.SUCCESS);
-                        t.setOccurredAt(event.occurredAt());
-                        t.setCreatedAt(Instant.now());
-                        return transactionRepository.save(t);
-                    });
+            Transaction tx = stored.get(event.transactionId());
+            if (tx == null) {
+                Transaction t = new Transaction();
+                t.setId(event.transactionId());
+                t.setMerchant(merchant);
+                t.setPayer(payer);
+                t.setAmount(event.amount());
+                t.setInvoiceRef(event.invoiceRef());
+                t.setDeviceHash(event.deviceHash());
+                t.setStatus(event.status() != null ? event.status() : TransactionStatus.SUCCESS);
+                t.setOccurredAt(event.occurredAt());
+                t.setCreatedAt(Instant.now());
+                tx = transactionRepository.save(t);
+                stored.put(tx.getId(), tx);
+            }
             persistedTransactions.add(tx);
         }
 

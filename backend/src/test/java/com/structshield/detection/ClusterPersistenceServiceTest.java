@@ -67,7 +67,7 @@ class ClusterPersistenceServiceTest {
 
         when(merchantRepository.findByUpiId("merchant@upi")).thenReturn(Optional.of(merchant));
         when(payerRepository.findByUpiHandle("payer@upi")).thenReturn(Optional.of(payer));
-        when(transactionRepository.findById(any())).thenReturn(Optional.empty());
+        when(transactionRepository.findAllById(any())).thenReturn(Collections.emptyList());
         when(transactionRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         when(valueOperations.get(startsWith("cluster:fp:"))).thenReturn(null);
@@ -134,7 +134,7 @@ class ClusterPersistenceServiceTest {
 
         when(merchantRepository.findByUpiId("merchant@upi")).thenReturn(Optional.of(merchant));
         when(payerRepository.findByUpiHandle("payer@upi")).thenReturn(Optional.of(payer));
-        when(transactionRepository.findById(any())).thenReturn(Optional.empty());
+        when(transactionRepository.findAllById(any())).thenReturn(Collections.emptyList());
         when(transactionRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         UUID existingClusterId = UUID.randomUUID();

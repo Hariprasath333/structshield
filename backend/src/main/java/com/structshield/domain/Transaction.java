@@ -3,16 +3,37 @@ package com.structshield.domain;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import org.springframework.data.domain.Persistable;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
 @Table(name = "transaction")
-public class Transaction {
+public class Transaction implements Persistable<UUID> {
 
     @Id
     private UUID id;
+
+    /**
+     * The id is assigned in Java (the Kafka event's transaction id), so Spring Data cannot tell a new
+     * entity from its id. Without this, save() would merge: a SELECT before every INSERT.
+     * True until the entity is persisted or loaded.
+     */
+    @Transient
+    private boolean isNew = true;
+
+    @Override
+    public boolean isNew() {
+        return isNew;
+    }
+
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.isNew = false;
+    }
 
     @NotNull
     @ManyToOne(fetch = FetchType.LAZY)
