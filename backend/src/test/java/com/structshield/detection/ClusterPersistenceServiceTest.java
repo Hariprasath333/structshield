@@ -113,9 +113,10 @@ class ClusterPersistenceServiceTest {
         // Verify fingerprint cached in Redis
         verify(valueOperations).set(startsWith("cluster:fp:"), eq(saved.getId().toString()), any());
 
-        // Verify merchant aggregate risk updated
-        assertEquals(new BigDecimal("85.00"), merchant.getAggregateRiskScore());
-        verify(merchantRepository).save(merchant);
+        // Verify merchant aggregate risk raised with one atomic conditional UPDATE (safe under concurrent
+        // detection threads), and never by saving the whole merchant, which could overwrite a higher score.
+        verify(merchantRepository).raiseAggregateRiskScore(merchantId, new BigDecimal("85.00"));
+        verify(merchantRepository, never()).save(any(Merchant.class));
     }
 
     @Test

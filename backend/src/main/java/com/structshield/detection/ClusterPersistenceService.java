@@ -45,25 +45,21 @@ public class ClusterPersistenceService {
 
     @Transactional
     public Cluster persistClusterCandidate(ClusterCandidate candidate) {
-        // 1. Resolve or create Merchant
+        // 1. Resolve or create Merchant. Several detection threads can meet the same new merchant at
+        // once (different payers, different partitions), so creation is an atomic insert-if-absent.
         Merchant merchant = merchantRepository.findByUpiId(candidate.merchantUpiId())
                 .orElseGet(() -> {
-                    Merchant m = new Merchant();
-                    m.setUpiId(candidate.merchantUpiId());
-                    m.setName(candidate.merchantName() != null ? candidate.merchantName() : candidate.merchantUpiId());
-                    m.setCreatedAt(Instant.now());
-                    return merchantRepository.save(m);
+                    String name = candidate.merchantName() != null ? candidate.merchantName() : candidate.merchantUpiId();
+                    merchantRepository.insertIfAbsent(UUID.randomUUID(), name, candidate.merchantUpiId());
+                    return merchantRepository.findByUpiId(candidate.merchantUpiId()).orElseThrow();
                 });
 
-        // 2. Resolve or create Payer
+        // 2. Resolve or create Payer (same reasoning: a payer can pay merchants handled by other threads).
         Payer payer = payerRepository.findByUpiHandle(candidate.payerUpiHandle())
                 .orElseGet(() -> {
-                    Payer p = new Payer();
-                    p.setUpiHandle(candidate.payerUpiHandle());
                     String device = candidate.transactions().isEmpty() ? null : candidate.transactions().get(0).deviceHash();
-                    p.setDeviceHash(device);
-                    p.setCreatedAt(Instant.now());
-                    return payerRepository.save(p);
+                    payerRepository.insertIfAbsent(UUID.randomUUID(), candidate.payerUpiHandle(), device);
+                    return payerRepository.findByUpiHandle(candidate.payerUpiHandle()).orElseThrow();
                 });
 
         // 3. Persist individual transactions if not already in DB
@@ -139,11 +135,9 @@ public class ClusterPersistenceService {
     }
 
     private void updateMerchantRisk(Merchant merchant, java.math.BigDecimal latestScore) {
-        // Weighted average / max of high risk scores
-        if (merchant.getAggregateRiskScore().compareTo(latestScore) < 0) {
-            merchant.setAggregateRiskScore(latestScore);
-            merchantRepository.save(merchant);
-        }
+        // Max of high risk scores, as one conditional UPDATE: a read-compare-write here could let a
+        // concurrent lower score (another payer of the same merchant, another thread) overwrite a higher one.
+        merchantRepository.raiseAggregateRiskScore(merchant.getId(), latestScore);
     }
 
     private String generateFingerprint(UUID merchantId, UUID payerId, List<TransactionEvent> transactions) {
