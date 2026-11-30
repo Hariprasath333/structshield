@@ -164,8 +164,10 @@ npm run dev
 
 ## 11. Testing Strategy
 - Unit tests: `./gradlew test` (27 tests: detector, risk calculator, rolling window store, persistence, JWT, controllers)
-- Integration tests: `./gradlew integrationTest` (5 tests in `src/integrationTest`). They boot the full application against real PostgreSQL 16, Redis 7.2 and Kafka 3.7 started with Testcontainers, so Docker must be running. `./gradlew integrationTest -Dit.mode=local` runs them against the `docker compose` services instead.
+- Integration tests: `./gradlew integrationTest` (12 tests in `src/integrationTest`). They run against real PostgreSQL 16, Redis 7.2 and Kafka 3.7 started with Testcontainers, so Docker must be running. `./gradlew integrationTest -Dit.mode=local` runs them against the `docker compose` services instead.
   - `StructuringPipelineIT` drives the real pipeline over HTTP: a ₹5,000 burst split into four payments is flagged end to end as one cluster with a risk score of exactly 90.00, spaced or above-threshold payments are not clustered, the flags API requires a JWT, and the pipeline metrics appear at `/actuator/prometheus`.
+  - `DetectionConcurrencyIT`: 40 merchant:payer pairs across 5 shared merchants send bursts at the same time (6 consumer threads); each pair yields exactly one cluster with 4 linked transactions scoring 90.00, and each shared merchant exists once with the highest score. Sending the same events to Kafka twice (redelivery) creates no second cluster and no extra links.
+  - `RollingWindowStoreIT`: the Lua window update against a real Redis: window contents and order, expiry and TTL, out-of-order events, duplicate members, and equivalence with the separate Redis calls over 200 random events.
 - Frontend unit tests: `npm test` (Vitest)
 - End-to-end browser tests are not implemented yet (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 - Load test: see section 12.1 and [loadtest/README.md](loadtest/README.md).
@@ -206,6 +208,8 @@ Measured on 2026-11-29 with [`loadtest/k6/ingest-load.js`](loadtest/README.md). 
 
 **Machine:** Intel Core i5-12450H (8 cores, 12 threads), 15.7 GB RAM, Windows 11. Backend started with `./gradlew bootRun` on the host (JDK 21.0.2). PostgreSQL 16, Redis 7.2 and Kafka 3.7.0 from `docker compose` in Docker Desktop 29.8.0 (12 CPUs, 7.6 GiB allotted). k6 v2.4.0 on the same machine.
 
+> **Superseded by the controlled runs below.** These first runs did not wait for the Kafka consumers to receive their partitions before sending load, and mains power was not checked, so their latencies and throughput are pessimistic. The same unmodified code, measured under controlled conditions, is the "Baseline" in the *Throughput optimisation* table.
+
 | Run | Rate (events/s) | Accepted / consumed | Flag events | Backlog drained after load | HTTP p95 (ms) | Pipeline p50 (ms) | Pipeline p95 (ms) | Pipeline p99 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Fresh backend | 200 | 11,950 / 11,950 | 2,367 | 228.5 s | 6.36 | 108,486 | > 120,000 | > 120,000 |
@@ -224,6 +228,52 @@ What this shows:
 - Percentiles come from Prometheus histogram buckets, so they are accurate to the bucket width. "> 120,000" means above the histogram's largest finite bucket (120 s).
 
 Raw k6 output and summary exports are in [`loadtest/results/`](loadtest/results/).
+
+#### Throughput optimisation
+
+Three changes, measured one at a time against the unmodified code:
+
+1. **Lua window update.** `RollingWindowStore` made four sequential Redis calls per event (ZADD, EXPIRE, ZREMRANGEBYSCORE, ZRANGEBYSCORE). They now run as one Lua script, loaded once and executed with EVALSHA: one round trip per event. Behaviour is unchanged; `RollingWindowStoreIT` compares the script with the separate calls over 200 random events, including redeliveries and out-of-order events.
+2. **One consumer thread per partition.** The transactions topic has a configurable partition count (`KAFKA_TRANSACTIONS_PARTITIONS`, default 6), and the detection listener runs that many threads. This is safe for ordering: events are keyed by `merchant:payer`, so a pair always maps to one partition, and a partition belongs to one thread, so one pair's events are never processed by two threads at once. Different pairs can share a merchant or payer, so those rows are now created with `INSERT ... ON CONFLICT DO NOTHING`, and the merchant risk score is raised with one conditional `UPDATE`. Without that, the concurrency test produced 36 duplicate-key errors, which Kafka retries quietly absorbed, and the score update could lose a higher value to a concurrent lower one. The existing 3-partition topic in docker compose was grown to 6 automatically: Spring's KafkaAdmin adds partitions at startup. That remaps keys, so do it with no unconsumed backlog.
+3. **Fewer queries when persisting a cluster.** `ClusterPersistenceService` looked up each transaction of a flagged window with its own `findById` and saved new ones with `merge`, which SELECTs again before the INSERT, because the id comes from the event. It now loads them with one `findAllById`, and `Transaction` implements `Persistable`, so a new transaction is a plain INSERT. That removes about 5 statements when a cluster is created and 4 when it is updated.
+
+**Method.** Measured on 2026-12-01 between 01:13 and 02:06, on mains power (checked before every run), with the same machine and Docker settings as above. Each configuration was built from its own git worktree. Every run used a fresh backend, and k6 started only after the detection consumers had been assigned their partitions. The configurations were interleaved at each rate, so slow drift in machine state affected all of them. A run counted only if the ingest HTTP p95 stayed under 10 ms and k6 dropped under 1% of iterations; HTTP ingestion does not use the detector, so a breach means the host was busy. Six runs in a disturbed 17-minute window failed that check and were repeated. Ingest HTTP p95 was 2.15 to 5.17 ms in every counted run.
+
+*Consumer throughput* is events consumed ÷ (60 s of load + drain time). It is the detector's maximum only when a backlog formed (drain well above the polling floor of about 1.2 s). Otherwise the detector kept up and its throughput equals the offered rate.
+
+| Rate (events/s) | Configuration | Consumer throughput (events/s) | Drain after load | Pipeline p50 (ms) | Pipeline p95 (ms) | Pipeline p99 (ms) | Detection processing p95 (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 | Baseline | keeps up | 0.10 s | 11 | 65 | 123 | 43.7 |
+| 40 | + Lua | keeps up | 0.11 s | 8 | 61 | 129 | 42.8 |
+| 40 | + Lua + concurrency | keeps up | 0.13 s | 7 | 65 | 100 | 46.0 |
+| 40 | All three | keeps up | 0.13 s | 7 | 53 | 76 | 39.0 |
+| 100 | Baseline | keeps up, queueing | 0.09 s | 704 | 2,096 | 2,459 | 35.0 |
+| 100 | + Lua | keeps up | 0.08 s | 20 | 186 | 525 | 27.9 |
+| 100 | + Lua + concurrency | keeps up | 0.10 s | 4 | 53 | 107 | 32.2 |
+| 100 | All three | keeps up | 0.10 s | 4 | 44 | 76 | 27.2 |
+| 200 | Baseline | 112 | 46.93 s | 29,668 | 49,670 | 53,049 | 33.9 |
+| 200 | + Lua | 142 | 24.17 s | 12,574 | 25,975 | 28,253 | 30.3 |
+| 200 | + Lua + concurrency | keeps up | 1.26 s | 4 | 76 | 335 | 32.8 |
+| 200 | All three | keeps up | 1.22 s | 4 | 49 | 192 | 26.1 |
+| 400 | Baseline | 126 | 129.44 s | 71,819 | > 120,000 | > 120,000 | 29.7 |
+| 400 | + Lua | 175 | 77.12 s | 43,483 | 84,625 | 90,225 | 25.5 |
+| 400 | + Lua + concurrency | keeps up | 1.25 s | 103 | 592 | 963 | 49.0 |
+| 400 | All three | keeps up | 1.26 s | 63 | 342 | 741 | 41.6 |
+| 800 | + Lua + concurrency | 508 | 34.17 s | 20,010 | 32,637 | 34,015 | 52.7 |
+| 800 | All three | 548 | 27.25 s | 14,992 | 26,976 | 28,301 | 47.8 |
+
+Baseline and Lua-only were not run at 800 events/s: both already fall behind at 200. 800 events/s is where the series stops, because both concurrent configurations exceed the limits there (drain over 10 s, p95 over 1 s).
+
+**What each change contributed:**
+
+- **Overall.** Peak detector throughput rose from 126 to 548 events/s (about 4.3×). The highest rate the detector sustains, with drain under 10 s and pipeline p95 under 1 s, rose from 40 to 400 events/s. At 100 events/s, pipeline p95 fell from 2,096 ms to 44 ms.
+- **Lua script.** Peak throughput 126 → 175 events/s at 400 events/s (+38%), and 112 → 142 events/s at 200 (+26%). At 100 events/s it removed the queueing (p50 704 → 20 ms). Per-event processing p95 barely changed, because it is dominated by the flagged events' PostgreSQL work. The gain comes from the median event, which now makes one Redis round trip instead of four.
+- **Concurrency.** The largest gain: from 175 events/s with Lua alone to keeping up at 400 events/s with p95 under 1 s, and 508 events/s at 800. Per-event processing p95 rises somewhat (for example 25.5 → 49.0 ms at 400 events/s) because six threads share the CPU, PostgreSQL and Redis, but the threads work in parallel, so total throughput is far higher.
+- **Persistence queries.** A smaller, consistent gain on top of concurrency: peak 508 → 548 events/s (+7%) and drain 34.17 → 27.25 s at 800; p95 592 → 342 ms and p99 963 → 741 ms at 400; and lower processing p95 at every rate. Each configuration was measured once per rate, so treat this smaller difference with more caution than the other two.
+
+**Correctness under load.** Across every run in these series (concurrent configurations included), 59,671 structured bursts produced 59,671 clusters: no payer had more than one, and ordinary traffic produced none. 58,683 were complete four-payment clusters scoring exactly 90.00. The other 988 were bursts k6 did not finish, because a run ended or an iteration was dropped. No merchant row was duplicated, and every shared merchant ended with an aggregate risk score of 90.00.
+
+**What did not count.** Runs made on battery power, and a first series that started load before the consumers had their partitions, gave misleading numbers (HTTP p95 up to 450 ms, or p95/p99 inflated by several seconds even when p50 was 5 ms). They are not used above. [loadtest/README.md](loadtest/README.md) describes how to avoid both.
 
 ---
 
@@ -269,6 +319,7 @@ Raw k6 output and summary exports are in [`loadtest/results/`](loadtest/results/
 
 ## 18. Resume Bullet Suggestions
 - *Engineered an event-driven UPI payment structuring detection platform in Java 21 / Spring Boot 3 processing transactions via Kafka and Redis Sorted Sets.*
-- *Architected an explainable multi-signal risk scoring engine that identifies artificial split payments within 5-minute rolling windows. In k6 load tests it detected 1,907 of 1,907 injected bursts with no false clusters on ordinary traffic, with HTTP ingestion under 14 ms p95 and a 225 ms p95 end-to-end pipeline latency at 20 events/s.*
-- *Built Testcontainers integration tests (PostgreSQL 16, Redis 7.2, Kafka 3.7) and Micrometer/Prometheus pipeline metrics, run in GitHub Actions alongside 27 unit tests.*
+- *Architected an explainable multi-signal risk scoring engine that identifies artificial split payments within 5-minute rolling windows. In k6 load tests it turned 59,671 injected bursts into exactly 59,671 clusters with no false clusters on ordinary traffic, at a 44 ms p95 end-to-end pipeline latency at 100 events/s.*
+- *Raised detector throughput from 126 to 548 events/s (about 4.3×), and the highest rate sustained with pipeline p95 under 1 s from 40 to 400 events/s. Replaced four Redis round trips per event with one Lua script, consumed Kafka partitions in parallel while preserving per-key ordering, and removed redundant SQL from the persistence path. Every step was measured with k6 and Prometheus histograms.*
+- *Built Testcontainers integration tests (PostgreSQL 16, Redis 7.2, Kafka 3.7) covering concurrency, Kafka redelivery and the Redis Lua window, plus Micrometer/Prometheus pipeline metrics, run in GitHub Actions alongside 27 unit tests.*
 - *Designed a CQRS-lite data model in PostgreSQL 16 with composite B-tree indexing and built a React compliance dashboard for reviewing high-risk clusters.*

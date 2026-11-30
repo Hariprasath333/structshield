@@ -1,0 +1,50 @@
+time="2026-12-01T01:20:20+05:30" level=info msg="STRUCTSHIELD_RESULT {\"rate\":40,\"accepted\":2401,\"consumed\":2401,\"flags\":478,\"drained\":true,\"drainSeconds\":0.139,\"pipelineP50ms\":7.099979946226415,\"pipelineP95ms\":53.17920732142855,\"pipelineP99ms\":76.04552758949976,\"processingP95ms\":39.00871033433734}" source=console
+
+
+  █ THRESHOLDS 
+
+    http_req_duration{name:ingest}
+    ✓ 'p(95)<500' p(95)=4.64ms
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 2401    39.424087/s
+    checks_succeeded...: 100.00% 2401 out of 2401
+    checks_failed......: 0.00%   0 out of 2401
+
+    ✓ ingest accepted (202)
+
+    CUSTOM
+    backlog_drained................: 1         min=1         max=1        
+    detection_processing_p95_ms....: 39.00871  min=39.00871  max=39.00871 
+    drain_seconds_after_load.......: 0.139     min=0.139     max=0.139    
+    events_accepted................: 2401      min=2401      max=2401     
+    events_consumed................: 2401      min=2401      max=2401     
+    flags_raised...................: 478       min=478       max=478      
+    pipeline_latency_p50_ms........: 7.09998   min=7.09998   max=7.09998  
+    pipeline_latency_p95_ms........: 53.179207 min=53.179207 max=53.179207
+    pipeline_latency_p99_ms........: 76.045528 min=76.045528 max=76.045528
+
+    HTTP
+    http_req_duration..............: avg=3.33ms min=535.5µs  med=2.52ms p(90)=3.89ms p(95)=4.68ms p(99)=9.01ms max=709.4ms 
+      { expected_response:true }...: avg=3.33ms min=535.5µs  med=2.52ms p(90)=3.89ms p(95)=4.68ms p(99)=9.01ms max=709.4ms 
+      { name:ingest }..............: avg=2.99ms min=535.5µs  med=2.52ms p(90)=3.89ms p(95)=4.64ms p(99)=8.37ms max=176.23ms
+    http_req_failed................: 0.00%     0 out of 2403
+    http_reqs......................: 2403      39.456927/s
+
+    EXECUTION
+    iteration_duration.............: avg=3.15ms min=545.69µs med=2.6ms  p(90)=4.17ms p(95)=5.01ms p(99)=9.06ms max=177.78ms
+    iterations.....................: 2401      39.424087/s
+    vus............................: 0         min=0         max=0        
+    vus_max........................: 20        min=20        max=20       
+
+    NETWORK
+    data_received..................: 2.0 MB    33 kB/s
+    data_sent......................: 747 kB    12 kB/s
+
+
+
