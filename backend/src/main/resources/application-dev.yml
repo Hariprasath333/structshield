@@ -51,6 +51,8 @@ structshield:
   topics:
     transactions: ${KAFKA_TOPIC_TRANSACTIONS:transactions}
     flags: ${KAFKA_TOPIC_FLAGS:flags}
+    # Also the detection listener's concurrency (one consumer thread per partition).
+    transactions-partitions: ${KAFKA_TRANSACTIONS_PARTITIONS:6}
   detection:
     threshold: ${STRUCTURING_THRESHOLD:2000.00}
     min-cluster-size: ${MIN_CLUSTER_SIZE:3}

@@ -78,7 +78,10 @@ public class TransactionConsumer {
 
     @KafkaListener(
             topics = "#{@structuringProperties.topics.transactions}",
-            groupId = "${spring.kafka.consumer.group-id:structshield-detection-group}"
+            groupId = "${spring.kafka.consumer.group-id:structshield-detection-group}",
+            // One consumer thread per partition. Safe because events are keyed by merchant:payer:
+            // a pair always maps to one partition, and a partition belongs to one thread (see KafkaConfig).
+            concurrency = "#{@structuringProperties.topics.transactionsPartitions}"
     )
     public void consumeTransaction(TransactionEvent event,
                                    @Header(KafkaHeaders.RECEIVED_TIMESTAMP) long publishedAtMillis) {

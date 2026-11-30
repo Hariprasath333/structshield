@@ -17,6 +17,19 @@ public class StructuringProperties {
     public static class Topics {
         private String transactions = "transactions";
         private String flags = "flags";
+        /**
+         * Partitions of the transactions topic. The detection listener runs one consumer thread per
+         * partition, so this is also its concurrency.
+         */
+        private int transactionsPartitions = 6;
+
+        public int getTransactionsPartitions() {
+            return transactionsPartitions;
+        }
+
+        public void setTransactionsPartitions(int transactionsPartitions) {
+            this.transactionsPartitions = transactionsPartitions;
+        }
 
         public String getTransactions() {
             return transactions;
