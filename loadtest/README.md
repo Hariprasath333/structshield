@@ -33,7 +33,18 @@ cd backend
 .\gradlew.bat bootRun
 ```
 
-Wait for `http://localhost:8080/actuator/health` to report `UP`, then from the repository root:
+Wait for `http://localhost:8080/actuator/health` to report `UP`, **and** for the backend log to show
+`structshield-detection-group: partitions assigned: [transactions-...]`. Health is `UP` before the
+Kafka consumer group has rebalanced; after a restart the group first waits for the previous
+instance's consumer to expire, which took 3 to 20 s on the test machine. Load sent before the
+assignment sits unconsumed and shows up as a large p95/p99 even when the detector keeps up.
+
+Measurements are also only comparable on a quiet machine: run on mains power, keep other heavy
+programs closed, and discard a run if the ingest HTTP p95 rises above 10 ms or k6 reports dropped
+iterations above 1%. HTTP ingestion does not depend on the detector, so either sign means the host
+was busy.
+
+Then, from the repository root:
 
 ```powershell
 k6 run --summary-export loadtest/results/run-200rps.json loadtest/k6/ingest-load.js
@@ -52,4 +63,9 @@ The script logs one `STRUCTSHIELD_RESULT {...}` line and adds `pipeline_latency_
 `drain_seconds_after_load` to the summary export.
 
 The measured results are in the main README (section 12.1). The raw k6 output and summary exports
-are in `results/`.
+are in `results/`:
+
+- `run-*.json` / `run-*.txt`: the first runs on the unmodified code (superseded, see the README).
+- `<config>-<rate>rps.json` / `.txt`: the controlled throughput-optimisation series, one fresh backend
+  per file. `<config>` is `baseline` (unmodified code), `lua` (Lua window update), `conc` (Lua plus one
+  consumer thread per partition) or `all` (those plus the persistence query changes).
